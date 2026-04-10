@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from src.agent import KnowledgeBaseAgent
+from src.chunking import RecursiveChunker
 from src.embeddings import (
     EMBEDDING_PROVIDER_ENV,
     LOCAL_EMBEDDING_MODEL,
@@ -19,17 +20,19 @@ from src.models import Document
 from src.store import EmbeddingStore
 
 SAMPLE_FILES = [
-    "data/python_intro.txt",
-    "data/vector_store_notes.md",
-    "data/rag_system_design.md",
-    "data/customer_support_playbook.txt",
-    "data/chunking_experiment_report.md",
-    "data/vi_retrieval_notes.md",
+    "data/toan_dao_ham.md",
+    "data/vat_ly_dao_dong.md",
+    "data/hoa_hoc_este.md",
+    "data/sinh_hoc_di_truyen.md",
+    "data/tieng_anh_passive_voice.md",
+    "data/ngu_van_vo_chong_a_phu.md",
 ]
 
 
 def load_documents_from_files(file_paths: list[str]) -> list[Document]:
     """Load documents from file paths for the manual demo."""
+    import re
+
     allowed_extensions = {".md", ".txt"}
     documents: list[Document] = []
 
@@ -44,12 +47,27 @@ def load_documents_from_files(file_paths: list[str]) -> list[Document]:
             print(f"Skipping missing file: {path}")
             continue
 
-        content = path.read_text(encoding="utf-8")
+        full_content = path.read_text(encoding="utf-8")
+
+        # Smart parsing: check for YAML frontmatter
+        metadata = {"source": str(path), "extension": path.suffix.lower()}
+        content = full_content
+
+        frontmatter_match = re.match(r"^---\s*\n(.*?)\n---\s*\n", full_content, re.DOTALL)
+        if frontmatter_match:
+            yaml_str = frontmatter_match.group(1)
+            content = full_content[frontmatter_match.end() :]
+            # Simple parser for "key: value"
+            for line in yaml_str.split("\n"):
+                if ":" in line:
+                    key, val = line.split(":", 1)
+                    metadata[key.strip()] = val.strip()
+
         documents.append(
             Document(
                 id=path.stem,
                 content=content,
-                metadata={"source": str(path), "extension": path.suffix.lower()},
+                metadata=metadata,
             )
         )
 
@@ -100,10 +118,25 @@ def run_manual_demo(question: str | None = None, sample_files: list[str] | None 
 
     print(f"\nEmbedding backend: {getattr(embedder, '_backend_name', embedder.__class__.__name__)}")
 
-    store = EmbeddingStore(collection_name="manual_test_store", embedding_fn=embedder)
-    store.add_documents(docs)
+    chunker = RecursiveChunker(chunk_size=400)
+    chunked_docs: list[Document] = []
+    for doc in docs:
+        text_chunks = chunker.chunk(doc.content)
+        for i, chunk_text in enumerate(text_chunks):
+            chunked_docs.append(
+                Document(
+                    id=f"{doc.id}_chunk_{i}",
+                    content=chunk_text,
+                    metadata={**doc.metadata, "doc_id": doc.id, "chunk_index": i},
+                )
+            )
 
-    print(f"\nStored {store.get_collection_size()} documents in EmbeddingStore")
+    print(f"  Chunking: Split {len(docs)} documents into {len(chunked_docs)} chunks.")
+
+    store = EmbeddingStore(collection_name="manual_test_store", embedding_fn=embedder)
+    store.add_documents(chunked_docs)
+
+    print(f"\nStored {store.get_collection_size()} chunks in EmbeddingStore")
     print("\n=== EmbeddingStore Search Test ===")
     print(f"Query: {query}")
     search_results = store.search(query, top_k=3)
@@ -121,7 +154,9 @@ def run_manual_demo(question: str | None = None, sample_files: list[str] | None 
 
 def main() -> int:
     question = " ".join(sys.argv[1:]).strip() if len(sys.argv) > 1 else None
-    return run_manual_demo(question=question)
+
+    sample_files = [str(f) for f in Path("data").iterdir() if f.is_file() and f.suffix.lower() in {".txt", ".md"}]
+    return run_manual_demo(question=question, sample_files=sample_files)
 
 
 if __name__ == "__main__":
